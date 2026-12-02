@@ -5,7 +5,7 @@ metadata:
   namespace: crossplane-system
   labels:
     provider: cnpg
-    revision: "63"
+    revision: "64"
 spec:
   # Reference to the XRD
   compositeTypeRef:
@@ -424,7 +424,16 @@ spec:
                                  a.attname AS col_name
                           FROM pg_depend d
                           JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
-                          JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+                          -- refobjsubid=0 means the dependency is on the TABLE
+                          -- as a whole, not a specific column - excluding it
+                          -- (and restricting to an actual integer-typed
+                          -- column) is what keeps this from ever resolving to
+                          -- an unrelated column of some other type on the
+                          -- owning table, which previously produced e.g.
+                          -- "invalid input syntax for type bigint: <uuid>"
+                          -- on a real schema with other dependency shapes.
+                          JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid AND d.refobjsubid > 0
+                          JOIN pg_type pt ON pt.oid = a.atttypid AND pt.typname IN ('int2', 'int4', 'int8')
                           JOIN pg_class t ON t.oid = d.refobjid
                           JOIN pg_namespace nt ON nt.oid = t.relnamespace
                           WHERE d.deptype IN ('a', 'i')

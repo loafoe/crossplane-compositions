@@ -5,7 +5,7 @@ metadata:
   namespace: crossplane-system
   labels:
     provider: cnpg
-    revision: "62"
+    revision: "63"
 spec:
   # Reference to the XRD
   compositeTypeRef:
@@ -375,11 +375,20 @@ spec:
               # a different, still-running source via pg_dump/pg_restore
               # (CNPG's own mechanism - NOT a ClusterImageCatalog image swap,
               # which only works within one major version). `microservice`
-              # imports exactly the one database below into the
-              # database/owner named here. roles must be imported explicitly
-              # - logical dump/restore (like logical replication) does not
-              # carry them. This runs ONCE, at creation of this Cluster; it
-              # cannot be applied to an already-bootstrapped one.
+              # imports exactly the one database below; its owner role is
+              # the initdb.owner below (freshly created here, with THIS
+              # claim's own password, matched by name to the source's role -
+              # not carried over by the import itself). CNPG's own admission
+              # webhook rejects an explicit `roles` list under microservice
+              # type outright (confirmed live, 2026-12-02: "You cannot
+              # specify roles to import for the `microservice` import type")
+              # - any OTHER role beyond this one owner is a real,
+              # structural limitation of microservice mode, not something
+              # this composition can work around; `monolith` type would be
+              # needed for that, at the cost of importing every database on
+              # the source rather than just this one. This runs ONCE, at
+              # creation of this Cluster; it cannot be applied to an
+              # already-bootstrapped one.
               initdb:
                 database: {{ $databaseName | default "app" }}
                 owner: {{ $dbMasterUsername | default "app" }}
@@ -389,8 +398,6 @@ spec:
                   type: microservice
                   databases:
                     - {{ $databaseName | default "app" }}
-                  roles:
-                    - {{ $dbMasterUsername | default "app" }}
                   schemaOnly: {{ $majorUpgradeSchemaOnly }}
                   source:
                     externalCluster: majorUpgradeSource

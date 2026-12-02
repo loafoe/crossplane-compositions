@@ -167,7 +167,56 @@ spec:
                       targetTime:
                         type: string
                         description: "Point-in-time recovery target (barmanObjectStore only). ISO 8601 format, e.g., '2024-01-15T10:30:00Z'. If omitted, recovers to latest available WAL."
-                  
+
+                  # Major version upgrade configuration (CNPG only)
+                  majorUpgrade:
+                    type: object
+                    description: >-
+                      CNPG only. Bootstraps this cluster by importing data from a
+                      DIFFERENT, already-running PostgreSQL instance via CNPG's
+                      native bootstrap.initdb.import (pg_dump/pg_restore), for a
+                      cross-major-version upgrade (e.g. PostgreSQL 18 -> 19). A
+                      ClusterImageCatalog image swap on a running cluster is NOT a
+                      supported upgrade path across major versions (streaming
+                      replication requires matching majors) - this is the
+                      supported alternative: stand up a brand-new claim with
+                      engineVersion set to the target major and majorUpgrade
+                      pointing at the still-running source, let CNPG's own
+                      pg_dump/pg_restore import run once at bootstrap, validate,
+                      then cut the application over to the new claim's connection
+                      secret. Mutually exclusive with restore - only used when
+                      creating a new claim, never on an already-bootstrapped one
+                      (CNPG's bootstrap section is immutable after creation).
+                    properties:
+                      sourceHost:
+                        type: string
+                        description: "Host of the source PostgreSQL instance to import from, e.g. the source Cluster's -rw service DNS name (<identifier>-rw.<namespace>.svc)."
+                      sourcePort:
+                        type: integer
+                        default: 5432
+                        description: "Port of the source PostgreSQL instance."
+                      sourceUsername:
+                        type: string
+                        description: "Username to connect to the source instance with. Defaults to this claim's own masterUsername - the source and target are expected to share the same application role name."
+                      sourcePasswordSecretRef:
+                        type: object
+                        description: "Reference to the Secret holding the password for sourceUsername on the source instance (e.g. the source claim's own <claim-name>-password Secret)."
+                        required: ["name"]
+                        properties:
+                          name:
+                            type: string
+                          key:
+                            type: string
+                            default: "password"
+                      schemaOnly:
+                        type: boolean
+                        default: false
+                        description: "Import schema only, no data - for a dry-run validation of the import before committing to the real cutover."
+                      postImportResyncSequences:
+                        type: boolean
+                        default: true
+                        description: "After import, run a generic PL/pgSQL block that sets every sequence in the imported database to the max value of the column it backs, plus a safety margin. Logical dump/restore carries sequence definitions but not their live counter position, so without this the target starts every sequence back near 1 and will immediately hit duplicate-key errors against pre-existing rows."
+
                   # Snapshot configuration
                   enableSnapshots:
                     type: boolean

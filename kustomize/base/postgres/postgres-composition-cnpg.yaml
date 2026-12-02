@@ -5,7 +5,7 @@ metadata:
   namespace: crossplane-system
   labels:
     provider: cnpg
-    revision: "61"
+    revision: "62"
 spec:
   # Reference to the XRD
   compositeTypeRef:
@@ -67,7 +67,29 @@ spec:
             {{- $restoreMethod = $xr.spec.parameters.restore.method | default "backup" }}
             {{- $restoreTargetTime = $xr.spec.parameters.restore.targetTime | default "" }}
           {{- end }}
-          
+
+          {{- /* Major Version Upgrade Configuration (CNPG only) - see the XRD's
+                 majorUpgrade description for the full rationale. Only used on a
+                 brand-new claim; mutually exclusive with restore. */ -}}
+          {{- $majorUpgradeSourceHost := "" }}
+          {{- $majorUpgradeSourcePort := 5432 }}
+          {{- $majorUpgradeSourceUsername := "" }}
+          {{- $majorUpgradeSourceSecretName := "" }}
+          {{- $majorUpgradeSourceSecretKey := "password" }}
+          {{- $majorUpgradeSchemaOnly := false }}
+          {{- $majorUpgradeResyncSequences := true }}
+          {{- if $xr.spec.parameters.majorUpgrade }}
+            {{- $majorUpgradeSourceHost = $xr.spec.parameters.majorUpgrade.sourceHost | default "" }}
+            {{- $majorUpgradeSourcePort = $xr.spec.parameters.majorUpgrade.sourcePort | default 5432 }}
+            {{- $majorUpgradeSourceUsername = $xr.spec.parameters.majorUpgrade.sourceUsername | default "" }}
+            {{- if $xr.spec.parameters.majorUpgrade.sourcePasswordSecretRef }}
+              {{- $majorUpgradeSourceSecretName = $xr.spec.parameters.majorUpgrade.sourcePasswordSecretRef.name }}
+              {{- $majorUpgradeSourceSecretKey = $xr.spec.parameters.majorUpgrade.sourcePasswordSecretRef.key | default "password" }}
+            {{- end }}
+            {{- $majorUpgradeSchemaOnly = $xr.spec.parameters.majorUpgrade.schemaOnly | default false }}
+            {{- $majorUpgradeResyncSequences = $xr.spec.parameters.majorUpgrade.postImportResyncSequences | default true }}
+          {{- end }}
+
           {{- /* Identifier logic */ -}}
           {{- $targetIdentifier := $xr.spec.parameters.identifier | default "" }}
           
@@ -81,6 +103,13 @@ spec:
                  silently keep every new Cluster on 18.6. Bump this in the same
                  change as the operand the operator ships. */ -}}
           {{- $dbEngineVersion := $xr.spec.parameters.engineVersion | default "18.7" }}
+          {{- /* Only consulted for the majorUpgrade path below, where the image
+                 is pinned by ClusterImageCatalog major rather than by a literal
+                 imageName tag - that catalog needs an entry for this major
+                 already present (a separate, one-time operational step on the
+                 cloudnative-pg-operator chart, not something this composition
+                 can create). */ -}}
+          {{- $dbEngineMajor := $dbEngineVersion | splitList "." | first }}
           {{- $dbMultiAz := $xr.spec.parameters.multiAz | default false }}
           {{- $databaseName := $xr.spec.parameters.databaseName | default "" }}
           {{- $enableSnapshots := $xr.spec.parameters.enableSnapshots | default false }}
@@ -256,11 +285,32 @@ spec:
             # that changes both the image and postgresql.parameters; change
             # them in separate steps.
             primaryUpdateMethod: switchover
+            {{- if $majorUpgradeSourceHost }}
+            # majorUpgrade pins the image via ClusterImageCatalog instead of a
+            # literal imageName tag. This is deliberate, not cosmetic: the
+            # account's cnpg-force-imagecatalog Kyverno MutatingPolicy rewrites
+            # ANY Cluster admission that has spec.imageName set, forcing it onto
+            # whatever major the shared "default" catalog's first entry
+            # declares - which would silently discard the requested target
+            # major here. Setting imageCatalogRef directly, with no imageName
+            # at all, is the only way to land this claim on a specific major
+            # that differs from the fleet default. The catalog must already
+            # have an entry for $dbEngineMajor (a one-time addition to the
+            # cloudnative-pg-operator chart's imageCatalog.images, outside this
+            # composition's control) or CNPG will fail to find a matching
+            # image at admission.
+            imageCatalogRef:
+              apiGroup: postgresql.cnpg.io
+              kind: ClusterImageCatalog
+              name: default
+              major: {{ $dbEngineMajor }}
+            {{- else }}
             # engineVersion maps to the CNPG PostgreSQL image. The `system`
             # flavour is postgresql + postgresql-contrib (so extensions such as
             # pgvector/pg_trgm are present without a custom image); `trixie`
             # publishes both linux/amd64 and linux/arm64.
             imageName: ghcr.io/cloudnative-pg/postgresql:{{ $dbEngineVersion }}-system-trixie
+            {{- end }}
 
             {{- if and $barmanEnabled $barmanUseIAMRole }}
             # Service account with IRSA annotation for S3 access.
@@ -319,6 +369,66 @@ spec:
                 backup:
                   name: {{ $restoreIdentifier }}
                 {{- end }}
+              {{- else if $majorUpgradeSourceHost }}
+              # Native CNPG major-version upgrade path: bootstrap this
+              # brand-new Cluster by importing the application database from
+              # a different, still-running source via pg_dump/pg_restore
+              # (CNPG's own mechanism - NOT a ClusterImageCatalog image swap,
+              # which only works within one major version). `microservice`
+              # imports exactly the one database below into the
+              # database/owner named here. roles must be imported explicitly
+              # - logical dump/restore (like logical replication) does not
+              # carry them. This runs ONCE, at creation of this Cluster; it
+              # cannot be applied to an already-bootstrapped one.
+              initdb:
+                database: {{ $databaseName | default "app" }}
+                owner: {{ $dbMasterUsername | default "app" }}
+                secret:
+                  name: {{ $dbMasterPasswordSecret.name }}
+                import:
+                  type: microservice
+                  databases:
+                    - {{ $databaseName | default "app" }}
+                  roles:
+                    - {{ $dbMasterUsername | default "app" }}
+                  schemaOnly: {{ $majorUpgradeSchemaOnly }}
+                  source:
+                    externalCluster: majorUpgradeSource
+                  {{- if $majorUpgradeResyncSequences }}
+                  # Logical dump/restore carries sequence DEFINITIONS but not
+                  # their live counter position (same gap as logical
+                  # replication) - every sequence starts back near 1 without
+                  # this, and the first real insert after cutover hits a
+                  # duplicate-key error against pre-existing rows. Only
+                  # available in microservice type, which is what this always
+                  # renders. Generic: walks every sequence actually OWNED BY
+                  # a column in this database and resyncs it to that column's
+                  # current max value, so it needs no per-table knowledge.
+                  postImportApplicationSQL:
+                    - |
+                      DO $$
+                      DECLARE
+                        r RECORD;
+                        max_val BIGINT;
+                      BEGIN
+                        FOR r IN
+                          SELECT s.oid::regclass::text AS seq_name,
+                                 format('%I.%I', nt.nspname, t.relname) AS tbl_name,
+                                 a.attname AS col_name
+                          FROM pg_depend d
+                          JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S'
+                          JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+                          JOIN pg_class t ON t.oid = d.refobjid
+                          JOIN pg_namespace nt ON nt.oid = t.relnamespace
+                          WHERE d.deptype IN ('a', 'i')
+                        LOOP
+                          EXECUTE format('SELECT max(%I) FROM %s', r.col_name, r.tbl_name) INTO max_val;
+                          IF max_val IS NOT NULL THEN
+                            EXECUTE format('SELECT setval(%L, %s)', r.seq_name, max_val);
+                          END IF;
+                        END LOOP;
+                      END $$;
+                  {{- end }}
               {{- else }}
               initdb:
                 database: {{ $databaseName | default "app" }}
@@ -339,15 +449,38 @@ spec:
                 {{- end }}
               {{- end }}
 
+            {{- if or (eq $restoreMethod "barmanObjectStore") $majorUpgradeSourceHost }}
+            # externalClusters is a single list field - both sources below are
+            # rendered under one key so this never emits externalClusters:
+            # twice, even though in practice only one of these two bootstrap
+            # paths is ever active on the same claim.
+            externalClusters:
             {{- if eq $restoreMethod "barmanObjectStore" }}
             # External cluster for barman recovery source
-            externalClusters:
             - name: barmanBackupSource
               plugin:
                 name: barman-cloud.cloudnative-pg.io
                 parameters:
                   barmanObjectName: {{ $targetIdentifier }}-backup
                   serverName: {{ $targetIdentifier }}
+            {{- end }}
+            {{- if $majorUpgradeSourceHost }}
+            # External cluster for the major-upgrade import source - a direct
+            # libpq connection to the OTHER, still-running Cluster (not a
+            # barman/object-store source like above).
+            - name: majorUpgradeSource
+              connectionParameters:
+                host: {{ $majorUpgradeSourceHost | quote }}
+                port: {{ $majorUpgradeSourcePort | quote }}
+                dbname: {{ $databaseName | default "app" | quote }}
+                user: {{ $majorUpgradeSourceUsername | default $dbMasterUsername | default "app" | quote }}
+                sslmode: require
+              {{- if $majorUpgradeSourceSecretName }}
+              password:
+                name: {{ $majorUpgradeSourceSecretName }}
+                key: {{ $majorUpgradeSourceSecretKey }}
+              {{- end }}
+            {{- end }}
             {{- end }}
 
             enableSuperuserAccess: true

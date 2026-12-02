@@ -1,0 +1,41 @@
+apiVersion: dip.io/v1alpha1
+kind: Postgres
+metadata:
+  name: myapp-pg19
+  namespace: default
+spec:
+  writeConnectionSecretToRef:
+    name: myapp-pg19-connection
+    namespace: default
+  crossplane:
+    compositionSelector:
+      matchLabels:
+        provider: cnpg
+  parameters:
+    size: small
+    masterUsername: "app"
+    identifier: myapp-pg19
+    databaseName: app
+
+    # Target major version. Requires a ClusterImageCatalog "default" entry
+    # for major 19 to already exist (a one-time addition to the
+    # cloudnative-pg-operator chart's imageCatalog.images, outside this
+    # composition) - the Kyverno cnpg-force-imagecatalog policy forces
+    # every Cluster onto imageCatalogRef, keyed by major, so there is no
+    # literal image tag to fall back on here.
+    engineVersion: "19.0"
+
+    # Bootstraps this brand-new Cluster by importing the application
+    # database from a DIFFERENT, still-running Cluster (e.g. the original
+    # myapp claim's own -rw service and its own <claim-name>-password
+    # Secret) via CNPG's native pg_dump/pg_restore import - the supported
+    # path for a cross-major upgrade, never a ClusterImageCatalog image
+    # swap on a running cluster.
+    majorUpgrade:
+      sourceHost: myapp-rw.default.svc
+      sourceUsername: "app"
+      sourcePasswordSecretRef:
+        name: myapp-password
+
+    allocatedStorage: 5
+    multiAz: false

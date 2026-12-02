@@ -1,4 +1,4 @@
-.PHONY: test validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override clean help
+.PHONY: test validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override test-major-upgrade clean help
 
 # Default target
 .DEFAULT_GOAL := help
@@ -15,7 +15,7 @@ help: ## Show this help message
 	@echo 'Available targets:'
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-15s %s\n", $$1, $$2}'
 
-test: validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-s3compatible test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override ## Run all tests (validate + render + snapshot assertions)
+test: validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-s3compatible test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override test-major-upgrade ## Run all tests (validate + render + snapshot assertions)
 	@echo "✅ All postgres tests passed!"
 
 validate: ## Validate the composition and XRD using crossplane beta validate
@@ -319,6 +319,40 @@ test-affinity-override: ## Assert parameters.affinity.podAntiAffinityType overri
 	echo "$$OUTPUT" | grep -q "smartShutdownTimeout: 30" \
 		|| { echo "❌ Expected 'smartShutdownTimeout: 30' to still be rendered when affinity is overridden - the two are independent"; echo "$$OUTPUT"; exit 1; }; \
 	echo "✅ podAntiAffinityType override render-check passed!"
+
+test-major-upgrade: ## Assert parameters.majorUpgrade renders a pg_dump/pg_restore import against an external source, pinned via imageCatalogRef (not imageName)
+	@echo "🔍 Checking majorUpgrade import + imageCatalogRef rendering..."
+	@OUTPUT=$$(crossplane render \
+		$(BASE_DIR)examples/cnpg-major-upgrade.yaml \
+		$(BASE_DIR)postgres-composition-cnpg.yaml \
+		$(BASE_DIR)functions-only.yaml \
+		--xrd=$(BASE_DIR)postgres-xrd.yaml \
+		--required-resources=$(BASE_DIR)test-environment-config.yaml 2>&1) || { echo "❌ Render failed"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "major: 19" \
+		|| { echo "❌ Expected 'imageCatalogRef.major: 19' - majorUpgrade must pin via the catalog, not a literal imageName, or the account's cnpg-force-imagecatalog Kyverno policy silently discards the requested major"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "imageName:" \
+		&& { echo "❌ majorUpgrade must never render imageName - it would re-trigger the cnpg-force-imagecatalog policy's has(object.spec.imageName) guard"; echo "$$OUTPUT"; exit 1; } || true; \
+	echo "$$OUTPUT" | grep -q "externalCluster: majorUpgradeSource" \
+		|| { echo "❌ Expected the import to reference source.externalCluster: majorUpgradeSource"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "type: microservice" \
+		|| { echo "❌ Expected import type: microservice (single-database import)"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "name: myapp-rw.default.svc" \
+		&& { echo "❌ host should be a connectionParameters value, not a resource name - check the YAML path"; echo "$$OUTPUT"; exit 1; } || true; \
+	echo "$$OUTPUT" | grep -q "host: myapp-rw.default.svc" \
+		|| { echo "❌ Expected externalClusters[].connectionParameters.host to carry the majorUpgrade.sourceHost value"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -A4 "name: majorUpgradeSource" | grep -q "name: myapp-password" \
+		|| { echo "❌ Expected the external cluster's password secret to be the SOURCE claim's secret (myapp-password), never this new claim's own generated myapp-pg19-password"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "setval" \
+		|| { echo "❌ Expected postImportApplicationSQL to resync sequences - logical dump/restore carries sequence definitions but not their live counter position"; echo "$$OUTPUT"; exit 1; }; \
+	OUTPUT=$$(crossplane render \
+		$(BASE_DIR)examples/cnpg-minimal.yaml \
+		$(BASE_DIR)postgres-composition-cnpg.yaml \
+		$(BASE_DIR)functions-only.yaml \
+		--xrd=$(BASE_DIR)postgres-xrd.yaml \
+		--required-resources=$(BASE_DIR)test-environment-config.yaml 2>&1) || { echo "❌ Render failed"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "import:" \
+		&& { echo "❌ A claim with no majorUpgrade parameter must never render an import block"; echo "$$OUTPUT"; exit 1; } || true; \
+	echo "✅ majorUpgrade render-check passed!"
 
 clean: ## Clean up any generated files
 	@echo "🧹 Cleaning up postgres test artifacts..."

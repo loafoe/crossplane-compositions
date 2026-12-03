@@ -1,4 +1,4 @@
-.PHONY: test validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override test-major-upgrade clean help
+.PHONY: test validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override test-major-upgrade test-major-upgrade-imagename clean help
 
 # Default target
 .DEFAULT_GOAL := help
@@ -15,7 +15,7 @@ help: ## Show this help message
 	@echo 'Available targets:'
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-15s %s\n", $$1, $$2}'
 
-test: validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-s3compatible test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override test-major-upgrade ## Run all tests (validate + render + snapshot assertions)
+test: validate render render-check render-check-no-backups test-restore-from-volumesnapshot test-barman-backup test-barman-s3compatible test-barman-restore test-pgvector test-engine-version test-ha-topology test-affinity-override test-major-upgrade test-major-upgrade-imagename ## Run all tests (validate + render + snapshot assertions)
 	@echo "✅ All postgres tests passed!"
 
 validate: ## Validate the composition and XRD using crossplane beta validate
@@ -353,6 +353,22 @@ test-major-upgrade: ## Assert parameters.majorUpgrade renders a pg_dump/pg_resto
 	echo "$$OUTPUT" | grep -q "import:" \
 		&& { echo "❌ A claim with no majorUpgrade parameter must never render an import block"; echo "$$OUTPUT"; exit 1; } || true; \
 	echo "✅ majorUpgrade render-check passed!"
+
+test-major-upgrade-imagename: ## Assert majorUpgrade's default pinImageVia (imageName) needs no ClusterImageCatalog
+	@echo "🔍 Checking majorUpgrade default pinImageVia: imageName rendering..."
+	@OUTPUT=$$(crossplane render \
+		$(BASE_DIR)examples/cnpg-major-upgrade-imagename.yaml \
+		$(BASE_DIR)postgres-composition-cnpg.yaml \
+		$(BASE_DIR)functions-only.yaml \
+		--xrd=$(BASE_DIR)postgres-xrd.yaml \
+		--required-resources=$(BASE_DIR)test-environment-config.yaml 2>&1) || { echo "❌ Render failed"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "imageName: ghcr.io/cloudnative-pg/postgresql:19.0-system-trixie" \
+		|| { echo "❌ Expected a literal imageName (no ClusterImageCatalog prerequisite) when pinImageVia is left at its default"; echo "$$OUTPUT"; exit 1; }; \
+	echo "$$OUTPUT" | grep -q "imageCatalogRef" \
+		&& { echo "❌ Default pinImageVia must never render imageCatalogRef - that needs a pre-existing catalog this composition can't create"; echo "$$OUTPUT"; exit 1; } || true; \
+	echo "$$OUTPUT" | grep -q "externalCluster: majorUpgradeSource" \
+		|| { echo "❌ Expected the import to still reference source.externalCluster: majorUpgradeSource"; echo "$$OUTPUT"; exit 1; }; \
+	echo "✅ majorUpgrade default pinImageVia render-check passed!"
 
 clean: ## Clean up any generated files
 	@echo "🧹 Cleaning up postgres test artifacts..."

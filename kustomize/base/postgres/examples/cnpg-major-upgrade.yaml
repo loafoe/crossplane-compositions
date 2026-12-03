@@ -17,12 +17,7 @@ spec:
     identifier: myapp-pg19
     databaseName: app
 
-    # Target major version. Requires a ClusterImageCatalog "default" entry
-    # for major 19 to already exist (a one-time addition to the
-    # cloudnative-pg-operator chart's imageCatalog.images, outside this
-    # composition) - the Kyverno cnpg-force-imagecatalog policy forces
-    # every Cluster onto imageCatalogRef, keyed by major, so there is no
-    # literal image tag to fall back on here.
+    # Target major version.
     engineVersion: "19.0"
 
     # Bootstraps this brand-new Cluster by importing the application
@@ -36,6 +31,13 @@ spec:
       sourceUsername: "app"
       sourcePasswordSecretRef:
         name: myapp-password
+      # pinImageVia: catalog - this example is for a cluster whose own
+      # policy (e.g. an account-wide Kyverno rule) rewrites any Cluster
+      # with imageName set, forcing it onto a shared ClusterImageCatalog -
+      # that catalog must already have an entry for major 19 (a one-time
+      # addition outside this composition). See cnpg-major-upgrade-
+      # imagename.yaml for the simpler, zero-prerequisite default path.
+      pinImageVia: catalog
 
     allocatedStorage: 5
     multiAz: false

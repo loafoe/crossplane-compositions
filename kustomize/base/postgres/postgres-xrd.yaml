@@ -216,6 +216,11 @@ spec:
                         type: boolean
                         default: true
                         description: "After import, run a generic PL/pgSQL block that sets every sequence in the imported database to the max value of the column it backs, plus a safety margin. Logical dump/restore carries sequence definitions but not their live counter position, so without this the target starts every sequence back near 1 and will immediately hit duplicate-key errors against pre-existing rows."
+                      pinImageVia:
+                        type: string
+                        enum: ["imageName", "catalog"]
+                        default: "imageName"
+                        description: "How this claim's target image is pinned. 'imageName' (default) sets a literal tag directly - works with zero prerequisites, on any cluster. 'catalog' sets imageCatalogRef instead, needed only on a cluster whose own policy (e.g. an account-wide Kyverno rule forcing every Cluster onto a shared ClusterImageCatalog) would otherwise silently discard a literal imageName - that cluster must already have a ClusterImageCatalog \"default\" entry for the target major."
 
                   # Snapshot configuration
                   enableSnapshots:

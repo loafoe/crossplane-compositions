@@ -5,7 +5,7 @@ metadata:
   namespace: crossplane-system
   labels:
     provider: cnpg
-    revision: "64"
+    revision: "65"
 spec:
   # Reference to the XRD
   compositeTypeRef:
@@ -78,6 +78,18 @@ spec:
           {{- $majorUpgradeSourceSecretKey := "password" }}
           {{- $majorUpgradeSchemaOnly := false }}
           {{- $majorUpgradeResyncSequences := true }}
+          {{- /* How the target Cluster's image is pinned. "imageName" (the
+                 default - works with zero prerequisites, zero other
+                 clusters affected) sets a literal tag directly, same as the
+                 non-majorUpgrade path. "catalog" sets imageCatalogRef
+                 instead, needed only on a cluster whose own policy (e.g. an
+                 account-wide Kyverno rule forcing every Cluster onto a
+                 shared ClusterImageCatalog) would otherwise silently
+                 discard a literal imageName - that cluster must already
+                 have a ClusterImageCatalog "default" entry for the target
+                 major, which this composition does not and cannot create
+                 itself. */ -}}
+          {{- $majorUpgradePinImageVia := "imageName" }}
           {{- if $xr.spec.parameters.majorUpgrade }}
             {{- $majorUpgradeSourceHost = $xr.spec.parameters.majorUpgrade.sourceHost | default "" }}
             {{- $majorUpgradeSourcePort = $xr.spec.parameters.majorUpgrade.sourcePort | default 5432 }}
@@ -88,6 +100,7 @@ spec:
             {{- end }}
             {{- $majorUpgradeSchemaOnly = $xr.spec.parameters.majorUpgrade.schemaOnly | default false }}
             {{- $majorUpgradeResyncSequences = $xr.spec.parameters.majorUpgrade.postImportResyncSequences | default true }}
+            {{- $majorUpgradePinImageVia = $xr.spec.parameters.majorUpgrade.pinImageVia | default "imageName" }}
           {{- end }}
 
           {{- /* Identifier logic */ -}}
@@ -285,20 +298,20 @@ spec:
             # that changes both the image and postgresql.parameters; change
             # them in separate steps.
             primaryUpdateMethod: switchover
-            {{- if $majorUpgradeSourceHost }}
-            # majorUpgrade pins the image via ClusterImageCatalog instead of a
-            # literal imageName tag. This is deliberate, not cosmetic: the
-            # account's cnpg-force-imagecatalog Kyverno MutatingPolicy rewrites
-            # ANY Cluster admission that has spec.imageName set, forcing it onto
-            # whatever major the shared "default" catalog's first entry
-            # declares - which would silently discard the requested target
-            # major here. Setting imageCatalogRef directly, with no imageName
-            # at all, is the only way to land this claim on a specific major
-            # that differs from the fleet default. The catalog must already
-            # have an entry for $dbEngineMajor (a one-time addition to the
-            # cloudnative-pg-operator chart's imageCatalog.images, outside this
-            # composition's control) or CNPG will fail to find a matching
-            # image at admission.
+            {{- if and $majorUpgradeSourceHost (eq $majorUpgradePinImageVia "catalog") }}
+            # majorUpgrade.pinImageVia: catalog - pins the image via
+            # ClusterImageCatalog instead of a literal imageName tag. This is
+            # deliberate, not cosmetic: a cluster with a policy like an
+            # account-wide Kyverno rule that rewrites ANY Cluster admission
+            # with spec.imageName set, forcing it onto whatever major a
+            # shared "default" catalog's first entry declares, would
+            # silently discard a literal imageName here. Setting
+            # imageCatalogRef directly, with no imageName at all, is the
+            # only way to land this claim on a specific major that differs
+            # from such a cluster's fleet default. The catalog must already
+            # have an entry for $dbEngineMajor (a one-time addition outside
+            # this composition's control) or CNPG will fail to find a
+            # matching image at admission.
             imageCatalogRef:
               apiGroup: postgresql.cnpg.io
               kind: ClusterImageCatalog

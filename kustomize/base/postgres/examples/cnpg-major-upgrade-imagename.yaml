@@ -1,0 +1,36 @@
+apiVersion: dip.io/v1alpha1
+kind: Postgres
+metadata:
+  name: myapp-pg19-imagename
+  namespace: default
+spec:
+  writeConnectionSecretToRef:
+    name: myapp-pg19-imagename-connection
+    namespace: default
+  crossplane:
+    compositionSelector:
+      matchLabels:
+        provider: cnpg
+  parameters:
+    size: small
+    masterUsername: "app"
+    identifier: myapp-pg19-imagename
+    databaseName: app
+
+    # Target major version.
+    engineVersion: "19.0"
+
+    # Default majorUpgrade path (pinImageVia: imageName, implicit): pins
+    # the target Cluster's image via a literal tag, same as any other
+    # claim. Zero prerequisites - no ClusterImageCatalog needed - so this
+    # is the right default for a cluster with no competing policy (most
+    # clusters). Use cnpg-major-upgrade.yaml's pinImageVia: catalog
+    # instead on a cluster where that's not true.
+    majorUpgrade:
+      sourceHost: myapp-rw.default.svc
+      sourceUsername: "app"
+      sourcePasswordSecretRef:
+        name: myapp-password
+
+    allocatedStorage: 5
+    multiAz: false

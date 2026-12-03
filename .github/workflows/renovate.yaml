@@ -38,6 +38,11 @@ jobs:
       pull-requests: write
       # For the Dependency Dashboard issue that config:recommended keeps.
       issues: write
+      # Needed once minimumReleaseAge is on: Renovate parks a branch behind a
+      # "Pending" commit status while it waits, and a failure to set that
+      # status aborts the whole run under the misleading "repository has
+      # changed during renovation".
+      statuses: write
 
     steps:
       - name: Checkout
